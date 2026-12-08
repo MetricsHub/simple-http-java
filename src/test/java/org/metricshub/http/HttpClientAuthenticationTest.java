@@ -7,6 +7,8 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -487,5 +489,87 @@ class HttpClientAuthenticationTest {
 
 		assertEquals(0, wrongAccepted.get(), "A wrong password must never be accepted");
 		assertEquals(0, rightRefused.get(), "The right password must always be accepted");
+	}
+
+	@Test
+	void testNoUsernameAndUsernameNull() throws IOException {
+		ACCOUNTS.put("null", "null-pass");
+		assertEquals(200, get(baseUrl + "/basic/x", "null", "null-pass").getStatusCode());
+
+		resetCounters();
+		assertEquals(401, get(baseUrl + "/basic/x", null, "null-pass").getStatusCode());
+		assertEquals(List.of(), ACCEPTED, "A request without username must not use the account named null");
+	}
+
+	@Test
+	void testTwoCopiesOfTheLibrary() throws Exception {
+		// Two copies of the library in one JVM, as when two libraries shade it: the JDK keeps a single
+		// authentication cache slot, which the copy initialized last owns
+		ACCOUNTS.put("copies-user", "right");
+		final URL library = HttpClient.class.getProtectionDomain().getCodeSource().getLocation();
+		try (
+			URLClassLoader first = new URLClassLoader(new URL[] { library }, null);
+			URLClassLoader second = new URLClassLoader(new URL[] { library }, null)
+		) {
+			assertEquals(200, copyGet(first, "copies-user", "right"));
+			assertEquals(401, copyGet(second, "copies-user", "wrong"));
+			assertEquals(200, copyGet(first, "copies-user", "right"));
+
+			assertEquals(
+				401,
+				copyGet(first, "copies-user", "wrong"),
+				"A copy must not use the credentials of another request"
+			);
+			assertEquals(401, copyGet(first, null, null), "A copy must not use the credentials of another request");
+		}
+	}
+
+	/**
+	 * Sends a GET request with the HttpClient of a copy of the library
+	 *
+	 * @param loader   The class loader of the copy
+	 * @param username The username, or null
+	 * @param password The password, or null
+	 * @return the status of the response
+	 * @throws ReflectiveOperationException when the copy cannot be called
+	 */
+	private static int copyGet(ClassLoader loader, String username, String password) throws ReflectiveOperationException {
+		final Class<?> client = Class.forName(HttpClient.class.getName(), true, loader);
+		final Object response = client
+			.getMethod(
+				"sendRequest",
+				String.class,
+				String.class,
+				String[].class,
+				String.class,
+				char[].class,
+				String.class,
+				int.class,
+				String.class,
+				char[].class,
+				String.class,
+				Map.class,
+				String.class,
+				int.class,
+				String.class
+			)
+			.invoke(
+				null,
+				baseUrl + "/basic/copies",
+				"GET",
+				null,
+				username,
+				password == null ? null : password.toCharArray(),
+				null,
+				0,
+				null,
+				null,
+				null,
+				null,
+				null,
+				10,
+				null
+			);
+		return (int) response.getClass().getMethod("getStatusCode").invoke(response);
 	}
 }

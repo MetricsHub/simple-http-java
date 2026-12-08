@@ -168,10 +168,11 @@ class HttpClientIT {
 		assertEquals(401, r.getStatusCode(), "Failed basic auth must return 401");
 	}
 
+	// SHA-256: Java 21 and later refuse MD5 Digest (http.auth.digest.disabledAlgorithms)
 	@Test
 	void testDigestAuth() throws Exception {
 		HttpResponse r = HttpClient.sendRequest(
-			HTTPBIN_BASE_URL + "/digest-auth/auth/mypasswordis/password",
+			HTTPBIN_BASE_URL + "/digest-auth/auth/mypasswordis/password/SHA-256",
 			"GET",
 			null,
 			"mypasswordis",
@@ -193,7 +194,7 @@ class HttpClientIT {
 	void testDigestAuthFail() throws Exception {
 		assertEquals(
 			401,
-			get("/digest-auth/auth/digestuser/password", "digestuser", "wrong").getStatusCode(),
+			get("/digest-auth/auth/digestuser/password/SHA-256", "digestuser", "wrong").getStatusCode(),
 			"Failed digest auth must return 401"
 		);
 	}

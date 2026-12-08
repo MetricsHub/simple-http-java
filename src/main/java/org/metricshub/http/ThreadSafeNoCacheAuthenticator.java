@@ -23,9 +23,7 @@ package org.metricshub.http;
 import java.net.Authenticator;
 import java.net.HttpURLConnection;
 import java.net.PasswordAuthentication;
-import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedList;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -54,15 +52,18 @@ import java.util.concurrent.ConcurrentHashMap;
  * in memory.
  * </p>
  * <p>
- * And we override the non-API AuthCache class to limit the caching mechanism to the request of the current
- * Thread, as a JVM-wide cache was causing unwanted behavior (like getting a successful HTTP response when
- * specifying a wrong password, simply because you provided the proper password once before...)
+ * And we override the non-API AuthCache class to disable the caching mechanism, as it was causing unwanted
+ * behavior (like getting a successful HTTP response when specifying a wrong password, simply because you provided
+ * the proper password once before...)
  * </p>
  * <p>
  * Finally, HttpUrlConnection asks again for credentials each time the server refuses them, and resends the
  * request until its retry limit (the http.maxRedirects system property, 20 by default): a refused password would
  * be sent 20 times. The credentials are therefore handed out once per request for a given requestor type,
- * requesting URL, scheme and realm: a second ask means that the server refused them.
+ * requesting URL, scheme and realm: a second ask means that the server refused them. A redirect back to a URL
+ * that the request already authenticated, on the same host, is therefore refused too. As nothing is cached, the
+ * proxy asks again for its credentials once the server asks for its own: the server ask shows that the proxy
+ * accepted them, so they are handed out again.
  * </p>
  *
  * To use this class, you will need to do the following:
@@ -184,7 +185,6 @@ class ThreadSafeNoCacheAuthenticator extends Authenticator {
 		String pProxyUsername,
 		char[] pProxyPassword
 	) {
-		RequestCache.clear();
 		setCredentials(pUsername, pPassword, pProxyUsername, pProxyPassword);
 		Authenticator.setDefault(oneSingleAuthenticator);
 	}
@@ -198,7 +198,6 @@ class ThreadSafeNoCacheAuthenticator extends Authenticator {
 	 */
 	public static void clearCredentials() {
 		credList.remove(Thread.currentThread());
-		RequestCache.clear();
 	}
 
 	public PasswordAuthentication getPasswordAuthentication() {
@@ -214,6 +213,11 @@ class ThreadSafeNoCacheAuthenticator extends Authenticator {
 		final boolean proxy = getRequestorType() == RequestorType.PROXY;
 		final String username = proxy ? credEntry.proxyUsername : credEntry.username;
 		final char[] password = proxy ? credEntry.proxyPassword : credEntry.password;
+
+		// The server asks: the proxy accepted its credentials, which it will ask again for, as nothing is cached
+		if (!proxy) {
+			credEntry.served.removeIf(ask -> ask.startsWith(RequestorType.PROXY + " "));
+		}
 
 		// Return null if we don't have the necessary credentials (which is the default implementation),
 		// or if they were already handed out for this ask during the request: the server refused them
@@ -231,51 +235,26 @@ class ThreadSafeNoCacheAuthenticator extends Authenticator {
 	}
 
 	/**
-	 * This class ensures that the credentials cached to authenticate with an HTTP server or a proxy only live for
-	 * the request of the current Thread: HttpUrlConnection keeps the credentials of the proxy while it authenticates
-	 * with the server, but a request never uses the credentials that worked for another request.
+	 * This class ensures that no cache is used for credentials to authenticate with an HTTP server or a proxy: a
+	 * request never uses the credentials that worked for another request. Unlike a cache scoped to the request, it
+	 * also holds when several copies of this class (shaded in several libraries) share the JVM-wide cache slot.
 	 * <br>
-	 * Courtesy of: https://stackoverflow.com/a/6049879/8494773 (which disables the cache entirely)
+	 * Courtesy of: https://stackoverflow.com/a/6049879/8494773
 	 * @author so_mv
 	 *
 	 */
-	static class RequestCache implements sun.net.www.protocol.http.AuthCache {
+	static class DisabledCache implements sun.net.www.protocol.http.AuthCache {
 
-		/**
-		 * The cache of the request of each Thread
-		 */
-		private static final ThreadLocal<sun.net.www.protocol.http.AuthCacheImpl> CACHE = new ThreadLocal<
-			sun.net.www.protocol.http.AuthCacheImpl
-		>() {
-			@Override
-			protected sun.net.www.protocol.http.AuthCacheImpl initialValue() {
-				final sun.net.www.protocol.http.AuthCacheImpl cache = new sun.net.www.protocol.http.AuthCacheImpl();
-				cache.setMap(new HashMap<String, LinkedList<sun.net.www.protocol.http.AuthCacheValue>>());
-				return cache;
-			}
-		};
-
-		/**
-		 * Forgets what the request of this Thread cached
-		 */
-		static void clear() {
-			CACHE.remove();
-		}
-
-		public void put(String pkey, sun.net.www.protocol.http.AuthCacheValue value) {
-			CACHE.get().put(pkey, value);
-		}
+		public void put(String pkey, sun.net.www.protocol.http.AuthCacheValue value) {}
 
 		public sun.net.www.protocol.http.AuthCacheValue get(String pkey, String skey) {
-			return CACHE.get().get(pkey, skey);
+			return null;
 		}
 
-		public void remove(String pkey, sun.net.www.protocol.http.AuthCacheValue entry) {
-			CACHE.get().remove(pkey, entry);
-		}
+		public void remove(String pkey, sun.net.www.protocol.http.AuthCacheValue entry) {}
 	}
 
 	static {
-		sun.net.www.protocol.http.AuthCacheValue.setAuthCache(new RequestCache());
+		sun.net.www.protocol.http.AuthCacheValue.setAuthCache(new DisabledCache());
 	}
 }

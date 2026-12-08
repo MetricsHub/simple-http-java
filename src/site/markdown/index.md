@@ -7,7 +7,7 @@ The Simple HTTP Java Client is a lightweight Java library designed to simplify t
 * **Easy Integration**: No external dependencies, making it easy to integrate into your Java projects.
 * **HTTPS Support**: Handles HTTPS connections with customizable TLS protocols.
 * **Proxy Configuration**: Easily configure proxy settings if needed.
-* **Authentication**: Supports Basic and Digest authentication for both the target URL and proxy. The credentials are sent when the server asks for them, once per request: a refused password is not sent again (which would lock out accounts with a lockout policy), and a request never uses the credentials of another request.
+* **Authentication**: Supports Basic and Digest authentication for both the target URL and proxy. The credentials are sent when the server asks for them, once per request: a refused password is not sent again (which would lock out accounts with a lockout policy), and a request never uses the credentials of another request. On Java 21 and later, the credentials that worked for a host and username are sent upfront to the next requests, and once more when refused, before they are forgotten.
 * **Customizable Headers**: Add additional headers to your HTTP requests.
 * **User-Agent Configuration**: Set your own User-Agent or use the default one.
 * **Download Support**: Download content directly to a file with optional file path customization.

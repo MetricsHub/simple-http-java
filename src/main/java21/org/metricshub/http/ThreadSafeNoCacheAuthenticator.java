@@ -6,6 +6,7 @@ import java.net.PasswordAuthentication;
 import java.net.URL;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -24,7 +25,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * HttpUrlConnection asks again for credentials each time the server refuses them, and resends the request until its
  * retry limit (the http.maxRedirects system property, 20 by default): a refused password would be sent 20 times.
  * The credentials are therefore handed out once per request for a given requestor type, requesting URL, scheme and
- * realm: a second ask means that the server refused them.
+ * realm: a second ask means that the server refused them. A redirect back to a URL that the request already
+ * authenticated, on the same host, is therefore refused too, as the JDK does not resend the credentials to it.
  * </p>
  * <p>
  * The connection asks for credentials in the thread of the request, as HttpUrlConnection is synchronous.
@@ -37,7 +39,7 @@ final class ThreadSafeNoCacheAuthenticator extends Authenticator {
 	 * ponytail: one entry per host, port and username ever used, never evicted, bound the map if a caller ever
 	 * walks through an unbounded set of hosts or users.
 	 */
-	private static final Map<String, ThreadSafeNoCacheAuthenticator> AUTHENTICATORS = new ConcurrentHashMap<>();
+	private static final Map<List<Object>, ThreadSafeNoCacheAuthenticator> AUTHENTICATORS = new ConcurrentHashMap<>();
 
 	/**
 	 * The credential asks already answered for the current request of this Thread, as requestor type, URL, scheme
@@ -75,7 +77,7 @@ final class ThreadSafeNoCacheAuthenticator extends Authenticator {
 	) {
 		final URL url = connection.getURL();
 		final int port = url.getPort() == -1 ? url.getDefaultPort() : url.getPort();
-		final String key = url.getHost() + ':' + port + '\0' + username + '\0' + proxyUsername;
+		final List<Object> key = Arrays.asList(url.getHost(), port, username, proxyUsername);
 		final ThreadSafeNoCacheAuthenticator authenticator = AUTHENTICATORS.compute(
 			key,
 			(k, current) ->
