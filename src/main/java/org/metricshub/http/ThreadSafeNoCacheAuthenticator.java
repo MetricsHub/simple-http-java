@@ -61,9 +61,10 @@ import java.util.concurrent.ConcurrentHashMap;
  * request until its retry limit (the http.maxRedirects system property, 20 by default): a refused password would
  * be sent 20 times. The credentials are therefore handed out once per request for a given requestor type,
  * requesting URL, scheme and realm: a second ask means that the server refused them. A redirect back to a URL
- * that the request already authenticated, on the same host, is therefore refused too. As nothing is cached, the
- * proxy asks again for its credentials once the server asks for its own: the server ask shows that the proxy
- * accepted them, so they are handed out again.
+ * that the request already authenticated, on the same host, is therefore refused too. The proxy credentials are
+ * handed out at each ask, as in previous versions: as nothing is cached, the JDK asks for them again at each round
+ * trip through the proxy (after the server's challenge, a redirect, a stale Digest nonce), so a second ask does not
+ * mean that the proxy refused them. A refused proxy password is therefore still resent until the retry limit.
  * </p>
  *
  * To use this class, you will need to do the following:
@@ -214,14 +215,9 @@ class ThreadSafeNoCacheAuthenticator extends Authenticator {
 		final String username = proxy ? credEntry.proxyUsername : credEntry.username;
 		final char[] password = proxy ? credEntry.proxyPassword : credEntry.password;
 
-		// The server asks: the proxy accepted its credentials, which it will ask again for, as nothing is cached
-		if (!proxy) {
-			credEntry.served.removeIf(ask -> ask.startsWith(RequestorType.PROXY + " "));
-		}
-
 		// Return null if we don't have the necessary credentials (which is the default implementation),
-		// or if they were already handed out for this ask during the request: the server refused them
-		if (username == null || password == null || !credEntry.served.add(askKey())) {
+		// or if the server credentials were already handed out for this ask during the request: the server refused them
+		if (username == null || password == null || (!proxy && !credEntry.served.add(askKey()))) {
 			return null;
 		}
 		return new PasswordAuthentication(username, password);

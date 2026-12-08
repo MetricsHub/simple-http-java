@@ -62,6 +62,7 @@ class HttpClientAuthenticationTest {
 
 	private static volatile boolean digestStale;
 	private static volatile boolean digestStaleSent;
+	private static volatile boolean loopVisited;
 
 	private static HttpServer server;
 	private static HttpServer otherServer;
@@ -104,6 +105,7 @@ class HttpClientAuthenticationTest {
 		ACCEPTED.clear();
 		digestStale = false;
 		digestStaleSent = false;
+		loopVisited = false;
 	}
 
 	/**
@@ -125,6 +127,16 @@ class HttpClientAuthenticationTest {
 				}
 				exchange.getResponseHeaders().add("Proxy-Authenticate", "Basic realm=\"proxy\"");
 				send(exchange, 407);
+			} else if (path.equals("/loop") && !loopVisited) {
+				// No server authentication: /loop redirects to /loop/back, which redirects back to /loop
+				loopVisited = true;
+				exchange.getResponseHeaders().add("Location", "/loop/back");
+				send(exchange, 302);
+			} else if (path.equals("/loop/back")) {
+				exchange.getResponseHeaders().add("Location", "/loop");
+				send(exchange, 302);
+			} else if (path.equals("/loop")) {
+				send(exchange, 200);
 			} else {
 				basicAuth(exchange, authorization, 200);
 			}
@@ -410,7 +422,15 @@ class HttpClientAuthenticationTest {
 		ACCOUNTS.put("proxied-user-2", "right");
 
 		assertEquals(407, request("http://example.invalid/x", "proxied-user-2", "right", "wrong", null).getStatusCode());
-		assertEquals(1, REFUSED.get(), "A refused proxy password must be sent once");
+		// The Java 8 variant hands the proxy credentials out at each ask, as nothing is cached:
+		// the JDK resends a refused proxy password until its retry limit
+		assertEquals(JAVA21_VARIANT ? 1 : 19, REFUSED.get());
+	}
+
+	@Test
+	void testProxiedRedirectBackToTheSameUrl() throws IOException {
+		assertEquals(200, request("http://example.invalid/loop", null, null, "proxy-pass", null).getStatusCode());
+		assertEquals(0, REFUSED.get());
 	}
 
 	@Test
