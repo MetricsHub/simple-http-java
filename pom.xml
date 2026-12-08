@@ -68,6 +68,9 @@
 		<!-- Java 8 & 17 -->
 		<maven.compiler.release>17</maven.compiler.release>
 
+		<!-- Set to true by the java21-variant profile -->
+		<simplehttp.expectJava21Variant>false</simplehttp.expectJava21Variant>
+
 		<!-- Reproducible Build -->
 		<!-- See https://maven.apache.org/guides/mini/guide-reproducible-builds.html -->
 		<project.build.outputTimestamp>2026-10-08T20:39:54Z</project.build.outputTimestamp>
@@ -191,6 +194,38 @@
 				</configuration>
 			</plugin>
 
+			<!-- failsafe: the authentication tests again, against the multi-release jar, which loads -->
+			<!-- the Java 21+ variant of ThreadSafeNoCacheAuthenticator on Java 21 and later -->
+			<plugin>
+				<artifactId>maven-failsafe-plugin</artifactId>
+				<executions>
+					<execution>
+						<id>authentication-jar</id>
+						<goals>
+							<goal>integration-test</goal>
+							<goal>verify</goal>
+						</goals>
+						<configuration>
+							<testClassesDirectory>${project.build.testOutputDirectory}</testClassesDirectory>
+							<classesDirectory>${project.build.directory}/${project.build.finalName}.jar</classesDirectory>
+							<includes>
+								<include>**/HttpClientAuthenticationTest.java</include>
+							</includes>
+							<reportNameSuffix>jar</reportNameSuffix>
+							<!-- Its own summary, not overwritten by the integration tests of the profile -->
+							<summaryFile>${project.build.directory}/failsafe-reports/failsafe-summary-jar.xml</summaryFile>
+							<systemPropertyVariables>
+								<simplehttp.expectJava21Variant>${simplehttp.expectJava21Variant}</simplehttp.expectJava21Variant>
+							</systemPropertyVariables>
+							<argLine>
+								--add-exports java.base/sun.net.www.protocol.http=ALL-UNNAMED
+								--add-exports java.base/sun.security.ssl=ALL-UNNAMED
+							</argLine>
+						</configuration>
+					</execution>
+				</executions>
+			</plugin>
+
 			<!-- jar -->
 			<plugin>
 				<artifactId>maven-jar-plugin</artifactId>
@@ -276,7 +311,8 @@
 							<includes>
 								<include>**/*IT.java</include>
 							</includes>
-							<classesDirectory>${project.build.outputDirectory}</classesDirectory>
+							<!-- The multi-release jar, to test the Java 21+ variant on Java 21 and later -->
+							<classesDirectory>${project.build.directory}/${project.build.finalName}.jar</classesDirectory>
 							<trimStackTrace>false</trimStackTrace>
 							<argLine>
 								--add-exports java.base/sun.net.www.protocol.http=ALL-UNNAMED
@@ -286,6 +322,17 @@
 					</plugin>
 				</plugins>
 			</build>
+		</profile>
+
+		<!-- On Java 21 and later, the tests run against the jar must load the Java 21+ variant -->
+		<profile>
+			<id>java21-variant</id>
+			<activation>
+				<jdk>[21,)</jdk>
+			</activation>
+			<properties>
+				<simplehttp.expectJava21Variant>true</simplehttp.expectJava21Variant>
+			</properties>
 		</profile>
 	</profiles>
 

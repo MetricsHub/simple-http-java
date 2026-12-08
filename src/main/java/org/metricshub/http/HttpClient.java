@@ -27,7 +27,6 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.Authenticator;
 import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
 import java.net.MalformedURLException;
@@ -264,8 +263,7 @@ public class HttpClient {
 		}
 
 		// Authentication
-		ThreadSafeNoCacheAuthenticator.setCredentials(username, password, proxyUsername, proxyPassword);
-		Authenticator.setDefault(ThreadSafeNoCacheAuthenticator.getInstance());
+		ThreadSafeNoCacheAuthenticator.install(httpURL, username, password, proxyUsername, proxyPassword);
 
 		// Go!
 		try {

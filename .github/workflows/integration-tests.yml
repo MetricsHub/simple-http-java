@@ -61,3 +61,21 @@ jobs:
       run: |
         mvn clean -B verify -Pintegration-tests \
           -Dhttpbin.url=$HTTPBIN_BASE_URL
+
+    # The jar is multi-release: Java 21 and later load the Java 21+ variant of the authenticator,
+    # which the Java 17 build above cannot test. Run the tests again against the jar on Java 25,
+    # without building again (the Java 8 variant does not compile with Java 25).
+    - name: Set up JDK 25
+      uses: actions/setup-java@v5
+      with:
+        java-version: "25"
+        distribution: temurin
+        cache: maven
+
+    - name: Run Integration Tests on Java 25
+      env:
+        HTTPBIN_BASE_URL: http://localhost:31888
+      run: |
+        mvn -B -Pintegration-tests -Dhttpbin.url=$HTTPBIN_BASE_URL \
+          failsafe:integration-test@authentication-jar failsafe:verify@authentication-jar \
+          failsafe:integration-test@integration-test failsafe:verify@integration-test

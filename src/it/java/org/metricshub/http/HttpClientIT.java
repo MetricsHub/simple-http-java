@@ -190,6 +190,50 @@ class HttpClientIT {
 	}
 
 	@Test
+	void testDigestAuthFail() throws Exception {
+		assertEquals(
+			401,
+			get("/digest-auth/auth/digestuser/password", "digestuser", "wrong").getStatusCode(),
+			"Failed digest auth must return 401"
+		);
+	}
+
+	@Test
+	void testBasicAuthWrongPasswordAfterTheRightOne() throws Exception {
+		assertEquals(200, get("/basic-auth/cacheuser/password", "cacheuser", "password").getStatusCode());
+		assertEquals(
+			401,
+			get("/basic-auth/cacheuser/password", "cacheuser", "wrong").getStatusCode(),
+			"A request must not use the credentials that worked for another request"
+		);
+	}
+
+	@Test
+	void testHiddenBasicAuth() throws Exception {
+		// Without a WWW-Authenticate challenge, the credentials are never sent
+		assertEquals(404, get("/hidden-basic-auth/hiddenuser/password", "hiddenuser", "password").getStatusCode());
+	}
+
+	private static HttpResponse get(String path, String username, String password) throws IOException {
+		return HttpClient.sendRequest(
+			HTTPBIN_BASE_URL + path,
+			"GET",
+			null,
+			username,
+			password.toCharArray(),
+			null,
+			0,
+			null,
+			null,
+			null,
+			null,
+			null,
+			30,
+			null
+		);
+	}
+
+	@Test
 	void testUserAgent() throws Exception {
 		HttpResponse r = HttpClient.sendRequest(
 			HTTPBIN_BASE_URL + "/user-agent",

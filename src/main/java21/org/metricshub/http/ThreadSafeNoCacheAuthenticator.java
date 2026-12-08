@@ -1,159 +1,116 @@
 package org.metricshub.http;
 
 import java.net.Authenticator;
+import java.net.HttpURLConnection;
 import java.net.PasswordAuthentication;
+import java.net.URL;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * The ThreadSafeNoCacheAuthenticator class is used to provide the specified username/password for the
- * Web site itself, or for the proxy.
+ * Provides the credentials of a request to HttpUrlConnection, for the Web server and for the proxy.
  * <p>
- * Additionally, it works around the incredibly annoying limitation of Java's UrlConnection
- * class and its underlying authentication mechanism, which is... gasp... not Thread-safe!
+ * Java 21+ variant, loaded from META-INF/versions/21 of the multi-release jar. The authenticator is set on each
+ * connection with {@link HttpURLConnection#setAuthenticator(Authenticator)} rather than as the default one of the
+ * JVM, and the JDK keeps one authentication cache per authenticator. There is one authenticator per host, port,
+ * username and proxy username, replaced when one of the passwords changes: the requests made with the same
+ * credentials reuse the cache, as with the default authenticator, but a request never uses the credentials that
+ * another request was given, and a former password is dropped as soon as it changes.
  * </p>
  * <p>
- * Also, this class works around the fact that Java's HTTP authentication mechanism uses a
- * cache for all credentials that worked once! Very annoying... again!
+ * HttpUrlConnection asks again for credentials each time the server refuses them, and resends the request until its
+ * retry limit (the http.maxRedirects system property, 20 by default): a refused password would be sent 20 times.
+ * The credentials are therefore handed out once per request for a given requestor type, requesting URL, scheme and
+ * realm: a second ask means that the server refused them.
  * </p>
  * <p>
- * It must be known that authentication in Java's HTTP client (the HttpUrlConnection class)
- * is based on the Authenticator class, whose only method to specify credentials stores
- * the credentials in a static property.
+ * The connection asks for credentials in the thread of the request, as HttpUrlConnection is synchronous.
  * </p>
- * <p>
- * <code>Authenticator.setDefault(Authenticator a)</code> is a joke... an annoying joke!
- * </p>
- * <p>
- * Anyway, we will store the credentials in a ConcurrentHashMap where the key is the current Thread.
- * It's the developer's responsibility to remove the credentials that he doesn't want to keep
- * in memory.
- * </p>
- *
- * To use this class, you will need to do the following:
- * <br>
- * <code>
- * Authenticator.setDefault(ThreadSafeAuthenticator.getInstance()); <br>
- * <br>
- * ThreadSafeAuthenticator.setCredentials(username, password, proxyUsername, proxyPassword); <br>
- * <br>
- * // Then go ahead with your HttpUrlConnection request <br>
- * </code>
- *
- * @author bertrand
  */
-class ThreadSafeNoCacheAuthenticator extends Authenticator {
+final class ThreadSafeNoCacheAuthenticator extends Authenticator {
 
 	/**
-	 * One set of credentials that will be stored in the ConcurrentHashMap,
-	 * associated to the Thread making the request
-	 * <p>
-	 * @author bertrand
+	 * The authenticators, by host, port, username and proxy username.
+	 * ponytail: one entry per host, port and username ever used, never evicted, bound the map if a caller ever
+	 * walks through an unbounded set of hosts or users.
 	 */
-	private static class CredEntry {
+	private static final Map<String, ThreadSafeNoCacheAuthenticator> AUTHENTICATORS = new ConcurrentHashMap<>();
 
-		public String username;
-		public char[] password;
-		public String proxyUsername;
-		public char[] proxyPassword;
+	/**
+	 * The credential asks already answered for the current request of this Thread, as requestor type, URL, scheme
+	 * and realm
+	 */
+	private static final ThreadLocal<Set<String>> SERVED = ThreadLocal.withInitial(HashSet::new);
 
-		CredEntry(String pUsername, char[] pPassword, String pProxyUsername, char[] pProxyPassword) {
-			username = pUsername;
-			password = pPassword;
-			proxyUsername = pProxyUsername;
-			proxyPassword = pProxyPassword;
-		}
+	private final String username;
+	private final char[] password;
+	private final String proxyUsername;
+	private final char[] proxyPassword;
+
+	private ThreadSafeNoCacheAuthenticator(String username, char[] password, String proxyUsername, char[] proxyPassword) {
+		this.username = username;
+		this.password = password == null ? null : password.clone();
+		this.proxyUsername = proxyUsername;
+		this.proxyPassword = proxyPassword == null ? null : proxyPassword.clone();
 	}
 
 	/**
-	 * Only this class can instantiate itself, as only one instance will ever be required
+	 * Provides the credentials of one request to its connection.
+	 *
+	 * @param connection The connection of the request, not connected yet
+	 * @param username The username to be used to authenticate with the HTTP server
+	 * @param password The associated password
+	 * @param proxyUsername The user name to be used to authenticate with the proxy server
+	 * @param proxyPassword The associated password
 	 */
-	private ThreadSafeNoCacheAuthenticator() {
-		/* Nothing do to, it's just ro declare the Constructor as private */
+	static void install(
+		HttpURLConnection connection,
+		String username,
+		char[] password,
+		String proxyUsername,
+		char[] proxyPassword
+	) {
+		final URL url = connection.getURL();
+		final int port = url.getPort() == -1 ? url.getDefaultPort() : url.getPort();
+		final String key = url.getHost() + ':' + port + '\0' + username + '\0' + proxyUsername;
+		final ThreadSafeNoCacheAuthenticator authenticator = AUTHENTICATORS.compute(
+			key,
+			(k, current) ->
+				current != null &&
+					Arrays.equals(current.password, password) &&
+					Arrays.equals(current.proxyPassword, proxyPassword)
+					? current
+					: new ThreadSafeNoCacheAuthenticator(username, password, proxyUsername, proxyPassword)
+		);
+		SERVED.get().clear();
+		connection.setAuthenticator(authenticator);
 	}
 
 	/**
-	 * There will be only one instance of this class, because there is no need
-	 * for other instances, as everything is managed in static properties
+	 * Forgets the credential asks answered for the request of this Thread, once it is finished.
 	 */
-	private static ThreadSafeNoCacheAuthenticator oneSingleAuthenticator;
-
-	static {
-		// Create the one instance required, as store it statically
-		oneSingleAuthenticator = new ThreadSafeNoCacheAuthenticator();
+	static void clearCredentials() {
+		SERVED.remove();
 	}
 
-	/**
-	 * @return the one single instance of ThreadSafeAuthenticator, to be used in
-	 * <code>Authenticator.setDefault(ThreadSafeAuthenticator.getInstance()</code>
-	 */
-	public static ThreadSafeNoCacheAuthenticator getInstance() {
-		return oneSingleAuthenticator;
-	}
+	@Override
+	protected PasswordAuthentication getPasswordAuthentication() {
+		// The username and password for the server, if it's the server requesting it,
+		// or for the proxy if it's the proxy requesting it
+		final boolean proxy = getRequestorType() == RequestorType.PROXY;
+		final String user = proxy ? proxyUsername : username;
+		final char[] pass = proxy ? proxyPassword : password;
 
-	/**
-	 * The ConcurrentHashMap that stores the credentials to be used for each Thread.
-	 * Each Thread needs to call <code>setCredentials(...)</code> with the credentials that will be
-	 * used for upcoming HttpUrlConnection requests.
-	 */
-	private static ConcurrentHashMap<Thread, CredEntry> credList = new ConcurrentHashMap<Thread, CredEntry>();
-
-	/**
-	 * Sets the credentials that will be used in HttpUrlConnection requests made by this Thread.
-	 * <p>
-	 * <b>Warning!</b> Each Thread needs to set the credentials it needs to use with HttpUrlConnection
-	 * <p>
-	 * To use this class
-	 * @param pUsername The username to be used to authenticate with the HTTP server
-	 * @param pPassword The associated password
-	 * @param pProxyUsername The user name to be used to authenticate with the proxy server
-	 * @param pProxyPassword The associated password
-	 */
-	public static void setCredentials(String pUsername, char[] pPassword, String pProxyUsername, char[] pProxyPassword) {
-		credList.put(Thread.currentThread(), new CredEntry(pUsername, pPassword, pProxyUsername, pProxyPassword));
-	}
-
-	/**
-	 * Sets the credentials that will be used in HttpUrlConnection requests made by this Thread.
-	 * <p>
-	 * <b>Warning!</b> Each Thread needs to set the credentials it needs to use with HttpUrlConnection
-	 * <p>
-	 * To use this class
-	 * @param pUsername The username to be used to authenticate with the HTTP server
-	 * @param pPassword The associated password
-	 */
-	public static void setCredentials(String pUsername, char[] pPassword) {
-		credList.put(Thread.currentThread(), new CredEntry(pUsername, pPassword, null, null));
-	}
-
-	/**
-	 * Removes the credentials associated to this Thread.
-	 * <p>
-	 * <b>IMPORTANT!</b> Make sure to clear the credentials once finished with the HttpUrlConnection,
-	 * both for security reasons and to avoid memory leaks!
-	 */
-	public static void clearCredentials() {
-		credList.remove(Thread.currentThread());
-	}
-
-	public PasswordAuthentication getPasswordAuthentication() {
-		// Get the credentials of the current Thread
-		CredEntry credEntry = credList.get(Thread.currentThread());
-		if (credEntry == null) {
-			// No credentials? Return null
+		// Return null if we don't have the necessary credentials (which is the default implementation),
+		// or if they were already handed out for this ask during the request: the server refused them
+		final String ask =
+			getRequestorType() + " " + getRequestingURL() + " " + getRequestingScheme() + " " + getRequestingPrompt();
+		if (user == null || pass == null || !SERVED.get().add(ask)) {
 			return null;
 		}
-
-		// Return the specified username and password for the server, if it's the server requesting it
-		if (getRequestorType() == RequestorType.SERVER && credEntry.username != null && credEntry.password != null) {
-			return (new PasswordAuthentication(credEntry.username, credEntry.password));
-		} else if (
-			getRequestorType() == RequestorType.PROXY && credEntry.proxyUsername != null && credEntry.proxyPassword != null
-		) {
-			// Or send the username and password for the proxy if it's the proxy requesting it
-			return (new PasswordAuthentication(credEntry.proxyUsername, credEntry.proxyPassword));
-		}
-
-		// Return null if we don't have the necessary credentials (which is the default implementation)
-		return null;
+		return new PasswordAuthentication(user, pass);
 	}
 }
